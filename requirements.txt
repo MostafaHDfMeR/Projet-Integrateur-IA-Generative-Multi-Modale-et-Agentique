@@ -14,3 +14,4 @@ langchain-postgres
 streamlit
 python-dotenv
 ollama
+fastembed>=0.9.1
