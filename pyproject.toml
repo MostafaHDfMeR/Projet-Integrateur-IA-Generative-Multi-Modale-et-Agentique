@@ -1,10 +1,21 @@
 [project]
 name = "project-maintidoc"
 version = "0.1.0"
-description = "Add your description here"
+description = "Local multimodal search and grounded question answering for maintenance documents."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "fastembed>=0.9.1",
     "ipykernel>=7.4.0",
+    "langchain>=1.4.7",
+    "langchain-ollama>=1.1.0",
+    "llama-index-core>=0.14.26",
+    "llama-index-vector-stores-postgres>=0.10.0",
+    "ollama>=0.6.5",
+    "pgvector>=0.5.1",
+    "pillow>=13.0.0",
+    "psycopg2-binary>=2.9.13",
+    "pymupdf>=2.2",
+    "python-dotenv>=1.2.4",
+    "streamlit>=1.66.1",
 ]

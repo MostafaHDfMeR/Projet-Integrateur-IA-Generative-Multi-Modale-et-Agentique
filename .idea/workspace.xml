@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="ALL" />
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="e0565704-6d9d-40c1-abfe-289b6fabd9fa" name="Changes" comment="">
+      <change beforePath="$PROJECT_DIR$/.gitignore" beforeDir="false" afterPath="$PROJECT_DIR$/.gitignore" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/notebooks/01_Selection_document.ipynb" beforeDir="false" afterPath="$PROJECT_DIR$/notebooks/01_Selection_document.ipynb" afterDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="EmbeddingIndexingInfo">
+    <option name="cachedIndexableFilesCount" value="11" />
+  </component>
+  <component name="FileTemplateManagerImpl">
+    <option name="RECENT_TEMPLATES">
+      <list>
+        <option value="Python Script" />
+      </list>
+    </option>
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="McpProjectServerCommands">
+    <commands />
+    <urls />
+  </component>
+  <component name="NextEditCompletionFeaturesState">
+    <decayedCancelled>
+      <entry key="MS100" value="1.0000000005131149" />
+      <entry key="MS500" value="1.014696973985298" />
+      <entry key="S2" value="1.5128054293340423" />
+      <entry key="S5" value="2.143754196892873" />
+      <entry key="S10" value="2.5087231431188757" />
+      <entry key="S30" value="2.819633446135054" />
+      <entry key="S60" value="2.907554761791703" />
+      <entry key="M2" value="2.9532864398300616" />
+      <entry key="M5" value="3.0175763620302916" />
+      <entry key="M10" value="3.2648311183002994" />
+      <entry key="M15" value="3.558366743276889" />
+      <entry key="M30" value="4.3623167461872026" />
+      <entry key="H1" value="5.44014526452915" />
+      <entry key="H2" value="6.431885814917071" />
+      <entry key="H4" value="7.124280169114308" />
+      <entry key="D1" value="7.839187165554812" />
+      <entry key="W1" value="7.9766312431511155" />
+    </decayedCancelled>
+    <decayedSelected>
+      <entry key="MS100" value="0.0" />
+      <entry key="MS500" value="0.0" />
+      <entry key="S2" value="3.4746348654061234E-141" />
+      <entry key="S5" value="6.551845825147562E-57" />
+      <entry key="S10" value="8.09434730237563E-29" />
+      <entry key="S30" value="4.325742087729684E-10" />
+      <entry key="S60" value="2.0804015575286686E-5" />
+      <entry key="M2" value="0.0046900321910382636" />
+      <entry key="M5" value="0.16961452470287142" />
+      <entry key="M10" value="0.7421460256345638" />
+      <entry key="M15" value="1.2728174610055933" />
+      <entry key="M30" value="2.233149883947658" />
+      <entry key="H1" value="2.9814808061267035" />
+      <entry key="H2" value="3.4513647553066495" />
+      <entry key="H4" value="3.7150341252529664" />
+      <entry key="D1" value="3.950953005932254" />
+      <entry key="W1" value="3.9929542605386663" />
+    </decayedSelected>
+    <decayedShown>
+      <entry key="MS100" value="5.461442494909356E-10" />
+      <entry key="MS500" value="0.014928210777829598" />
+      <entry key="S2" value="0.5966218792167053" />
+      <entry key="S5" value="1.513256075535639" />
+      <entry key="S10" value="2.1163479994871612" />
+      <entry key="S30" value="2.666562536165391" />
+      <entry key="S60" value="2.827854749826382" />
+      <entry key="M2" value="2.9171990802841554" />
+      <entry key="M5" value="3.169460339997021" />
+      <entry key="M10" value="3.9960000872110437" />
+      <entry key="M15" value="4.822578480448797" />
+      <entry key="M30" value="6.589987460344" />
+      <entry key="H1" value="8.418413406867373" />
+      <entry key="H2" value="9.881490146297791" />
+      <entry key="H4" value="10.83838962557643" />
+      <entry key="D1" value="11.789979286242877" />
+      <entry key="W1" value="11.969562345603162" />
+    </decayedShown>
+  </component>
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 4,
+  &quot;fromUser&quot;: false
+}</component>
+  <component name="ProjectId" id="3L9L5R1w5IPxu366Sp8nMU0xL8L" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.MCP Project settings loaded&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
+    &quot;codeWithMe.voiceChat.enabledByDefault&quot;: &quot;false&quot;,
+    &quot;com.intellij.ml.llm.matterhorn.ej.ui.settings.DefaultModelSelectionForGA.v1&quot;: &quot;true&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;main&quot;,
+    &quot;ignore.virus.scanning.warn.message&quot;: &quot;true&quot;,
+    &quot;junie.onboarding.icon.badge.shown&quot;: &quot;true&quot;,
+    &quot;last_opened_file_path&quot;: &quot;C:/AI Generative - Multi modal project/Project - MaintiDoc&quot;,
+    &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
+    &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
+    &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
+    &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
+    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
+    &quot;python.packages.toolwindow.project.migrated.to.right.top.v2&quot;: &quot;true&quot;,
+    &quot;to.speed.mode.migration.done&quot;: &quot;true&quot;
+  }
+}</component>
+  <component name="RunManager">
+    <configuration name="main" type="PythonConfigurationType" factoryName="Python" nameIsGenerated="true">
+      <module name="project-maintidoc" />
+      <option name="ENV_FILES" value="" />
+      <option name="INTERPRETER_OPTIONS" value="" />
+      <option name="PARENT_ENVS" value="true" />
+      <envs>
+        <env name="PYTHONUNBUFFERED" value="1" />
+      </envs>
+      <option name="SDK_HOME" value="" />
+      <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+      <option name="IS_MODULE_SDK" value="true" />
+      <option name="ADD_CONTENT_ROOTS" value="true" />
+      <option name="ADD_SOURCE_ROOTS" value="true" />
+      <option name="DEBUG_JUST_MY_CODE" value="false" />
+      <EXTENSION ID="PythonCoverageRunConfigurationExtension" runner="coverage.py" />
+      <option name="RUN_TOOL" value="" />
+      <option name="SCRIPT_NAME" value="$PROJECT_DIR$/main.py" />
+      <option name="PARAMETERS" value="" />
+      <option name="SHOW_COMMAND_LINE" value="false" />
+      <option name="EMULATE_TERMINAL" value="false" />
+      <option name="MODULE_MODE" value="false" />
+      <option name="REDIRECT_INPUT" value="false" />
+      <option name="INPUT_FILE" value="" />
+      <method v="2" />
+    </configuration>
+  </component>
+  <component name="SharedIndexes">
+    <attachedChunks>
+      <set>
+        <option value="bundled-python-sdk-73a66231627c-5bd6d13a2a75-com.jetbrains.pycharm.pro.sharedIndexes.bundled-PY-262.10968.92" />
+      </set>
+    </attachedChunks>
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="e0565704-6d9d-40c1-abfe-289b6fabd9fa" name="Changes" comment="" />
+      <created>1792861153269</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1792861153269</updated>
+      <workItem from="1792861154404" duration="8717000" />
+      <workItem from="1792945586419" duration="677000" />
+      <workItem from="1794061364780" duration="2284000" />
+      <workItem from="1794069662439" duration="29000" />
+      <workItem from="1794070055495" duration="166000" />
+      <workItem from="1795780353737" duration="13000" />
+      <workItem from="1795780511925" duration="44000" />
+      <workItem from="1795868425245" duration="2731000" />
+      <workItem from="1795875867129" duration="4736000" />
+    </task>
+    <servers />
+  </component>
+  <component name="TypeScriptGeneratedFilesManager">
+    <option name="version" value="3" />
+  </component>
+</project>
