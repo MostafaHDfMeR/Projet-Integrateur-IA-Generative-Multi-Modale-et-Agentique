@@ -58,6 +58,21 @@ Both use `maintidoc_document_id` metadata for document-scoped retrieval. The
 PGVector table names are created by the LlamaIndex PGVector integration; do not
 assume logical collection names are physical PostgreSQL table names.
 
+### Text retrieval behavior
+
+Specific factual questions use semantic search within the active document and
+require a similarity score of at least `0.55` (higher scores indicate closer
+matches). This threshold applies to one-page PDFs as well; the full page is not
+treated as proof for every question. Explicit overview requests—such as
+summaries, document purpose, or listing key information in English or French—
+use a separate path. It retrieves up to five non-empty text/table passages from
+distinct pages, sampled in page order across the active PDF. For a one-page PDF,
+overview requests and explicitly related advice can use the full page as
+context; specific factual questions remain thresholded. Both paths retain
+source/page metadata for citations. Overview retrieval does not assign a
+semantic score; if the active document has no usable text passages, the system
+abstains.
+
 ## Environment setup
 
 The validated development environment uses Windows, Python 3.14, `.venv`,
@@ -166,8 +181,10 @@ not replace these integration checks.
   multi-user isolation, or production database operations.
 - Image answers rely on generated descriptions plus CLIP similarity, not
   direct visual reasoning by the answer model.
-- The text relevance cutoff and CLIP figure-search cutoff are initial project
-  values; recalibrate them for different PDFs and embedding models.
+- The `0.55` text relevance cutoff applies to specific factual retrieval;
+  overview requests use the page-sampled path above. The text and CLIP
+  thresholds are initial project values; recalibrate them for different PDFs
+  and embedding models.
 - LangChain agent tool choice depends on the configured model's tool-calling
   behavior. The application still forces abstention when a search tool returns
   no evidence.

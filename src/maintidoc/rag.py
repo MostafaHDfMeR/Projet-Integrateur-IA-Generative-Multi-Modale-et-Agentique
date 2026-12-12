@@ -1,3 +1,5 @@
+import re
+from collections.abc import Sequence
 from typing import Any
 
 import ollama
@@ -22,6 +24,28 @@ from .services import verify_runtime
 TOP_K = 5
 MIN_SIMILARITY = 0.55
 MAX_CONTEXT_CHARS_PER_PASSAGE = 650
+MAX_FULL_DOCUMENT_CONTEXT_CHARS = 8000
+MAX_OVERVIEW_PASSAGES = 5
+
+_OVERVIEW_REQUEST_PATTERNS = (
+    re.compile(r"\b(?:summary|summar(?:ize|ise)|overview)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:purpose|main idea|what is this (?:document|pdf|letter|cv) about)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:résumé|résumer|résume|synthèse|synthese)\b", re.IGNORECASE),
+    re.compile(r"\b(?:objectif|but|sujet|objet)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:list|liste|lister|listez)\b.{0,60}"
+        r"\b(?:key|important|main|information|informations|infos?|details|"
+        r"points|éléments|renseignements)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def is_document_overview_request(question: str) -> bool:
+    return any(pattern.search(question) for pattern in _OVERVIEW_REQUEST_PATTERNS)
 
 
 class RAGPipeline:
@@ -64,21 +88,11 @@ class RAGPipeline:
         self,
         question: str,
         document_id: str | None = None,
+        query_variants: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         question = question.strip()
         if not question:
             raise ValueError("The question cannot be empty.")
-
-        embedding_response = self.ollama_client.embed(
-            model=EMBEDDING_MODEL,
-            input=question,
-        )
-        query_embedding = embedding_response.embeddings[0]
-        if len(query_embedding) != EMBEDDING_DIM:
-            raise RuntimeError(
-                f"Query embeddings must have {EMBEDDING_DIM} dimensions, "
-                f"not {len(query_embedding)}."
-            )
 
         filters = None
         if document_id is not None:
@@ -92,20 +106,46 @@ class RAGPipeline:
                 ]
             )
 
-        result = self.vector_store.query(
-            VectorStoreQuery(
-                query_embedding=query_embedding,
-                similarity_top_k=TOP_K,
-                filters=filters,
+        query_texts = list(
+            dict.fromkeys(
+                query_text.strip()
+                for query_text in (question, *query_variants)
+                if query_text.strip()
             )
         )
+        matching_nodes: dict[str, tuple[Any, float]] = {}
+        for query_text in query_texts:
+            embedding_response = self.ollama_client.embed(
+                model=EMBEDDING_MODEL,
+                input=query_text,
+            )
+            query_embedding = embedding_response.embeddings[0]
+            if len(query_embedding) != EMBEDDING_DIM:
+                raise RuntimeError(
+                    f"Query embeddings must have {EMBEDDING_DIM} dimensions, "
+                    f"not {len(query_embedding)}."
+                )
+
+            result = self.vector_store.query(
+                VectorStoreQuery(
+                    query_embedding=query_embedding,
+                    similarity_top_k=TOP_K,
+                    filters=filters,
+                )
+            )
+            for node, score in zip(result.nodes or [], result.similarities or []):
+                if score is None:
+                    continue
+                previous = matching_nodes.get(node.node_id)
+                if previous is None or score > previous[1]:
+                    matching_nodes[node.node_id] = (node, float(score))
 
         unique_evidence: list[dict[str, Any]] = []
-        seen_node_ids: set[str] = set()
-        for node, score in zip(result.nodes or [], result.similarities or []):
-            if score is None or node.node_id in seen_node_ids:
-                continue
-
+        for node, score in sorted(
+            matching_nodes.values(),
+            key=lambda match: match[1],
+            reverse=True,
+        ):
             source = node.metadata.get("source")
             page = node.metadata.get("page")
             if not source or page is None:
@@ -117,11 +157,10 @@ class RAGPipeline:
             if not content:
                 continue
 
-            seen_node_ids.add(node.node_id)
             unique_evidence.append(
                 {
                     "node_id": node.node_id,
-                    "score": float(score),
+                    "score": score,
                     "source": str(source),
                     "page": int(page),
                     "content_type": node.metadata.get("content_type", "unknown"),
@@ -131,22 +170,119 @@ class RAGPipeline:
             )
 
         return [
-            item for item in unique_evidence if item["score"] >= MIN_SIMILARITY
-        ]
+            item
+            for item in unique_evidence
+            if item["score"] >= MIN_SIMILARITY
+        ][:TOP_K]
+
+    def retrieve_document_overview(
+        self,
+        document_id: str,
+        full_page: bool = False,
+    ) -> list[dict[str, Any]]:
+        if not document_id:
+            raise ValueError("A document ID is required for overview retrieval.")
+
+        nodes = self.vector_store.get_nodes(
+            filters=MetadataFilters(
+                filters=[
+                    MetadataFilter(
+                        key=DOCUMENT_ID_METADATA_KEY,
+                        value=document_id,
+                        operator=FilterOperator.EQ,
+                    )
+                ]
+            )
+        )
+
+        nodes_by_page: dict[int, Any] = {}
+        for node in nodes:
+            if node.metadata.get(DOCUMENT_ID_METADATA_KEY) != document_id:
+                continue
+            if node.metadata.get("content_type", "text") not in {"text", "table"}:
+                continue
+
+            content = node.get_content().strip()
+            if not content:
+                continue
+
+            source = node.metadata.get("source")
+            page_value = node.metadata.get("page")
+            if not source or page_value is None:
+                raise RuntimeError(
+                    f"Node {node.node_id} is missing source/page metadata."
+                )
+            try:
+                page = int(page_value)
+            except (TypeError, ValueError) as error:
+                raise RuntimeError(
+                    f"Node {node.node_id} has an invalid page number."
+                ) from error
+
+            current = nodes_by_page.get(page)
+            if current is None or (
+                node.metadata.get("content_type", "text") == "text"
+                and current.metadata.get("content_type", "text") != "text"
+            ):
+                nodes_by_page[page] = node
+
+        ordered_nodes = [nodes_by_page[page] for page in sorted(nodes_by_page)]
+        if len(ordered_nodes) > MAX_OVERVIEW_PASSAGES:
+            last_index = len(ordered_nodes) - 1
+            selected_indices = {
+                round(index * last_index / (MAX_OVERVIEW_PASSAGES - 1))
+                for index in range(MAX_OVERVIEW_PASSAGES)
+            }
+            ordered_nodes = [
+                node
+                for index, node in enumerate(ordered_nodes)
+                if index in selected_indices
+            ]
+
+        evidence = []
+        for node in ordered_nodes:
+            evidence.append(
+                {
+                    "node_id": node.node_id,
+                    "score": None,
+                    "retrieval_method": (
+                        "full_document" if full_page else "document_overview"
+                    ),
+                    "source": str(node.metadata["source"]),
+                    "page": int(node.metadata["page"]),
+                    "content_type": node.metadata.get("content_type", "text"),
+                    "image_path": node.metadata.get("image_path"),
+                    "content": node.get_content().strip(),
+                }
+            )
+        return evidence
 
     def answer_question(
         self,
         question: str,
         document_id: str | None = None,
+        page_count: int | None = None,
     ) -> dict[str, Any]:
         question = question.strip()
         if not question:
             raise ValueError("The question cannot be empty.")
 
-        retrieved_evidence = self.retrieve_evidence(
-            question,
-            document_id=document_id,
+        use_document_context = (
+            document_id is not None
+            and is_document_overview_request(question)
         )
+        if use_document_context:
+            is_overview = True
+            retrieved_evidence = self.retrieve_document_overview(
+                document_id,
+                full_page=page_count == 1,
+            )
+        else:
+            is_overview = False
+            retrieved_evidence = self.retrieve_evidence(
+                question,
+                document_id=document_id,
+            )
         if not retrieved_evidence:
             return {
                 "answer": self._abstention_message(question),
@@ -155,7 +291,11 @@ class RAGPipeline:
                 "abstained": True,
             }
 
-        evidence = retrieved_evidence[:1]
+        evidence = (
+            retrieved_evidence
+            if is_overview
+            else retrieved_evidence[:1]
+        )
         sources = []
 
         for item in evidence:
@@ -163,26 +303,51 @@ class RAGPipeline:
             if citation not in sources:
                 sources.append(citation)
 
-        user_prompt = (
-            f"Document text:\n{evidence[0]['content'][:MAX_CONTEXT_CHARS_PER_PASSAGE]}\n\n"
-            f"Question: {question}\n"
-            "Answer the specific question directly in one complete sentence. "
-            "Use only directly relevant facts stated in this passage. Do not "
-            "summarize the document or discuss related concepts. Do not reproduce "
-            "an incomplete fragment. If the passage does not answer, say that "
-            "there is not enough information."
-        )
+        if is_overview:
+            context_limit = (
+                MAX_FULL_DOCUMENT_CONTEXT_CHARS
+                if page_count == 1
+                else MAX_CONTEXT_CHARS_PER_PASSAGE
+            )
+            excerpts = "\n\n".join(
+                f"[{item['source']}, p. {item['page']}]\n"
+                f"{item['content'][:context_limit]}"
+                for item in evidence
+            )
+            user_prompt = (
+                f"Document excerpts:\n{excerpts}\n\n"
+                f"Request: {question}\n"
+                "Give a concise overview using only facts in these excerpts. "
+                "Do not add outside information. If the excerpts do not cover "
+                "part of the request, state that limitation."
+            )
+            system_content = (
+                "Answer the request using only the supplied excerpts. Write in "
+                "the same language as the question. Do not add outside facts."
+            )
+        else:
+            user_prompt = (
+                f"Document text:\n"
+                f"{evidence[0]['content'][:MAX_CONTEXT_CHARS_PER_PASSAGE]}\n\n"
+                f"Question: {question}\n"
+                "Answer the specific question directly in one complete sentence. "
+                "Use only directly relevant facts stated in this passage. Do not "
+                "summarize the document or discuss related concepts. Do not reproduce "
+                "an incomplete fragment. If the passage does not answer, say that "
+                "there is not enough information."
+            )
+            system_content = (
+                "Answer the exact question from the provided document passage "
+                "only. Write complete sentences, use the same language as the "
+                "question, and do not add outside facts or unrelated topics."
+            )
 
         response = self.ollama_client.chat(
             model=self.settings.llm_model,
             messages=[
                 {
                     "role": "system",
-                    "content": (
-                        "Answer the exact question from the provided document passage "
-                        "only. Write complete sentences, use the same language as the "
-                        "question, and do not add outside facts or unrelated topics."
-                    ),
+                    "content": system_content,
                 },
                 {"role": "user", "content": user_prompt},
             ],

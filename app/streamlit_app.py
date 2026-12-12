@@ -3,6 +3,8 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from PIL import Image
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
@@ -12,15 +14,22 @@ from maintidoc.agent import AgenticRAGPipeline
 from maintidoc.config import load_settings
 from maintidoc.ingestion import MAX_UPLOAD_BYTES, document_id_for, index_pdf
 
+ASSETS_DIR = Path(__file__).with_name("assets")
+WORDMARK_PATH = ASSETS_DIR / "maintidoc-wordmark.png"
+EMBLEM_PATH = ASSETS_DIR / "maintidoc-emblem.png"
+
 st.set_page_config(
     page_title="MaintiDoc",
-    page_icon="M",
+    page_icon=Image.open(EMBLEM_PATH).copy(),
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 styles_path = Path(__file__).with_name("styles.css")
-st.markdown(f"<style>{styles_path.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
+st.markdown(
+    f"<style>{styles_path.read_text(encoding='utf-8')}</style>",
+    unsafe_allow_html=True,
+)
 
 
 @st.cache_resource
@@ -66,8 +75,19 @@ def _render_message(message: dict[str, Any]) -> None:
         return
 
     with st.chat_message(role):
+        speaker = "Your question" if role == "user" else "MaintiDoc"
+        st.markdown(
+            f"<div class='turn-label'>{speaker}</div>",
+            unsafe_allow_html=True,
+        )
         if role == "assistant" and message.get("abstained"):
-            st.warning("The active document did not provide enough relevant information.")
+            st.markdown(
+                "<div class='evidence-note' role='status'>"
+                "<strong>Evidence check</strong>"
+                "<span>No passages met the relevance threshold.</span>"
+                "</div>",
+                unsafe_allow_html=True,
+            )
         st.markdown(message["content"])
         if role == "assistant":
             tools_used = message.get("tools_used", [])
@@ -85,8 +105,7 @@ _initialize_session()
 settings = load_settings(PROJECT_ROOT)
 
 with st.sidebar:
-    st.markdown("<div class='brand-mark'>M</div>", unsafe_allow_html=True)
-    st.markdown("## MaintiDoc")
+    st.image(str(WORDMARK_PATH), width=184)
     st.caption("Maintenance document assistant")
     st.divider()
     st.markdown("### Current document")
@@ -165,14 +184,26 @@ with st.sidebar:
     st.caption(f"Image descriptions: `{settings.vlm_model}`")
     st.caption("Embeddings: `nomic-embed-text` · CLIP ONNX")
 
-st.markdown(
-    "<div class='workbench-header'>"
-    "<div><h1>Ask about your document</h1>"
-    "<p>Answers are grounded in the uploaded PDF and linked to their page evidence.</p></div>"
-    "<div class='local-badge'><span></span> Local processing</div>"
-    "</div>",
-    unsafe_allow_html=True,
+brand_column, title_column, status_column = st.columns(
+    [0.65, 5.5, 1.8],
+    vertical_alignment="center",
 )
+with brand_column:
+    st.image(str(EMBLEM_PATH), width=48)
+with title_column:
+    st.markdown(
+        "<div class='workbench-title'>"
+        "<h1>Ask about your document</h1>"
+        "<p>Answers cite the pages that support them.</p>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+with status_column:
+    st.markdown(
+        "<div class='local-badge'><span></span> Local processing</div>",
+        unsafe_allow_html=True,
+    )
+st.markdown("<div class='workbench-rule'></div>", unsafe_allow_html=True)
 
 active_document = st.session_state["active_document"]
 if active_document is None:
@@ -207,6 +238,7 @@ if question:
                 question,
                 document_id=active_document["document_id"],
                 history=recent_history,
+                page_count=active_document["page_count"],
             )
         answer = result["answer"].split("\n\nSources:", maxsplit=1)[0].strip()
         st.session_state["messages"].append(

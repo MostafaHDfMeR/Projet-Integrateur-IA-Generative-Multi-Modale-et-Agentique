@@ -6,29 +6,45 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from maintidoc.config import DOCUMENT_ID_METADATA_KEY
-from maintidoc.rag import RAGPipeline
+from maintidoc.rag import (
+    MIN_SIMILARITY,
+    RAGPipeline,
+    is_document_overview_request,
+)
 
 
 class FakeNode:
-    def __init__(self, node_id: str, document_id: str, page: int) -> None:
+    def __init__(
+        self,
+        node_id: str,
+        document_id: str,
+        page: int,
+        content: str = "Multi-head attention applies several attention functions in parallel.",
+        content_type: str = "text",
+    ) -> None:
         self.node_id = node_id
         self.metadata = {
             "source": f"{document_id}.pdf",
             "page": page,
-            "content_type": "text",
+            "content_type": content_type,
             DOCUMENT_ID_METADATA_KEY: document_id,
         }
+        self.content = content
 
     def get_content(self) -> str:
-        return "Multi-head attention applies several attention functions in parallel."
+        return self.content
 
 
 class FakeVectorStore:
-    def __init__(self, nodes: list[FakeNode]) -> None:
+    def __init__(self, nodes: list[FakeNode], similarity: float = 0.7) -> None:
         self.nodes = nodes
+        self.similarity = similarity
         self.last_query = None
+        self.last_get_filters = None
+        self.query_count = 0
 
     def query(self, query):
+        self.query_count += 1
         self.last_query = query
         filters = query.filters
         if filters is None:
@@ -41,19 +57,33 @@ class FakeVectorStore:
             ]
         return SimpleNamespace(
             nodes=matched_nodes,
-            similarities=[0.7] * len(matched_nodes),
+            similarities=[self.similarity] * len(matched_nodes),
         )
+
+    def get_nodes(self, filters=None):
+        self.last_get_filters = filters
+        if filters is None:
+            return self.nodes
+        document_id = filters.filters[0].value
+        return [
+            node for node in self.nodes
+            if node.metadata[DOCUMENT_ID_METADATA_KEY] == document_id
+        ]
 
 
 class FakeOllamaClient:
     def __init__(self) -> None:
         self.chat_calls = 0
+        self.last_chat = None
+        self.embed_inputs = []
 
     def embed(self, model: str, input: str):
+        self.embed_inputs.append(input)
         return SimpleNamespace(embeddings=[[0.0] * 768])
 
     def chat(self, **kwargs):
         self.chat_calls += 1
+        self.last_chat = kwargs
         return SimpleNamespace(
             message=SimpleNamespace(content="Attention uses parallel heads."),
             done_reason="stop",
@@ -82,6 +112,182 @@ class RagPipelineTests(unittest.TestCase):
         self.assertEqual(len(evidence), 1)
         self.assertEqual(evidence[0]["source"], "active.pdf")
         self.assertEqual(store.last_query.filters.filters[0].value, "active")
+
+    def test_retrieval_uses_original_and_agent_query_variants(self) -> None:
+        client = FakeOllamaClient()
+        store = FakeVectorStore([FakeNode("one", "active", 2)])
+        pipeline = RAGPipeline(ollama_client=client, vector_store=store)
+
+        evidence = pipeline.retrieve_evidence(
+            "skills",
+            document_id="active",
+            query_variants=["What qualifications and skills are stated?", "skills"],
+        )
+
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(
+            client.embed_inputs,
+            ["skills", "What qualifications and skills are stated?"],
+        )
+        self.assertEqual(store.query_count, 2)
+
+    def test_low_score_factual_retrieval_remains_rejected(self) -> None:
+        store = FakeVectorStore(
+            [FakeNode("one", "active", 2)],
+            similarity=MIN_SIMILARITY - 0.01,
+        )
+        pipeline = RAGPipeline(
+            ollama_client=FakeOllamaClient(),
+            vector_store=store,
+        )
+
+        evidence = pipeline.retrieve_evidence(
+            "When is maintenance scheduled?",
+            document_id="active",
+        )
+
+        self.assertEqual(evidence, [])
+
+    def test_single_page_factual_question_still_requires_relevant_evidence(self) -> None:
+        client = FakeOllamaClient()
+        pipeline = RAGPipeline(
+            ollama_client=client,
+            vector_store=FakeVectorStore(
+                [FakeNode("one", "active", 1)],
+                similarity=MIN_SIMILARITY - 0.01,
+            ),
+        )
+
+        result = pipeline.answer_question(
+            "When is maintenance scheduled?",
+            document_id="active",
+            page_count=1,
+        )
+
+        self.assertTrue(result["abstained"])
+        self.assertEqual(result["evidence"], [])
+        self.assertEqual(client.chat_calls, 0)
+
+    def test_document_overview_is_scoped_and_sampled_across_pages(self) -> None:
+        store = FakeVectorStore(
+            [
+                FakeNode("page-6", "active", 6),
+                FakeNode("page-1", "active", 1),
+                FakeNode("table-page-2", "active", 2, content_type="table"),
+                FakeNode("page-2", "active", 2),
+                FakeNode("page-3", "active", 3),
+                FakeNode("page-4", "active", 4),
+                FakeNode("page-5", "active", 5),
+                FakeNode("other-page", "other", 7),
+                FakeNode("figure-page", "active", 8, content_type="image_caption"),
+            ]
+        )
+        pipeline = RAGPipeline(
+            ollama_client=FakeOllamaClient(),
+            vector_store=store,
+        )
+
+        evidence = pipeline.retrieve_document_overview("active")
+
+        pages = [item["page"] for item in evidence]
+        self.assertEqual(len(evidence), 5)
+        self.assertEqual(pages, sorted(pages))
+        self.assertEqual(pages[0], 1)
+        self.assertEqual(pages[-1], 6)
+        self.assertNotIn(7, pages)
+        self.assertNotIn(8, pages)
+        self.assertEqual(evidence[1]["content_type"], "text")
+        self.assertIsNone(evidence[0]["score"])
+        self.assertEqual(
+            store.last_get_filters.filters[0].value,
+            "active",
+        )
+
+    def test_overview_request_uses_multiple_cited_passages(self) -> None:
+        client = FakeOllamaClient()
+        pipeline = RAGPipeline(
+            ollama_client=client,
+            vector_store=FakeVectorStore(
+                [
+                    FakeNode("one", "active", 1, content="The document purpose."),
+                    FakeNode("two", "active", 5, content="The document conclusion."),
+                ]
+            ),
+        )
+
+        result = pipeline.answer_question(
+            "Give me a summary of the PDF.",
+            document_id="active",
+        )
+
+        self.assertFalse(result["abstained"])
+        self.assertEqual(len(result["evidence"]), 2)
+        self.assertEqual(
+            result["sources"],
+            ["[active.pdf, p. 1]", "[active.pdf, p. 5]"],
+        )
+        self.assertIn("The document purpose.", client.last_chat["messages"][1]["content"])
+        self.assertIn("The document conclusion.", client.last_chat["messages"][1]["content"])
+
+    def test_single_page_context_keeps_the_complete_passage(self) -> None:
+        full_page = "Relevant document text. " * 120
+        client = FakeOllamaClient()
+        pipeline = RAGPipeline(
+            ollama_client=client,
+            vector_store=FakeVectorStore(
+                [FakeNode("one", "active", 1, content=full_page)]
+            ),
+        )
+
+        result = pipeline.answer_question(
+            "What does this document say about its purpose?",
+            document_id="active",
+            page_count=1,
+        )
+
+        self.assertEqual(result["evidence"][0]["retrieval_method"], "full_document")
+        self.assertIn(full_page.strip(), client.last_chat["messages"][1]["content"])
+
+    def test_overview_without_document_scope_uses_existing_semantic_path(self) -> None:
+        store = FakeVectorStore([FakeNode("one", "active", 1)])
+        pipeline = RAGPipeline(
+            ollama_client=FakeOllamaClient(),
+            vector_store=store,
+        )
+
+        result = pipeline.answer_question("Give me a summary of the PDF.")
+
+        self.assertFalse(result["abstained"])
+        self.assertIsNotNone(store.last_query)
+        self.assertIsNone(store.last_get_filters)
+
+    def test_empty_document_overview_abstains_without_calling_the_llm(self) -> None:
+        client = FakeOllamaClient()
+        pipeline = RAGPipeline(
+            ollama_client=client,
+            vector_store=FakeVectorStore(
+                [FakeNode("blank", "active", 1, content="  ")]
+            ),
+        )
+
+        result = pipeline.answer_question(
+            "Give me a summary of this PDF.",
+            document_id="active",
+        )
+
+        self.assertTrue(result["abstained"])
+        self.assertEqual(result["evidence"], [])
+        self.assertEqual(client.chat_calls, 0)
+
+    def test_overview_intent_includes_french_information_requests(self) -> None:
+        self.assertTrue(
+            is_document_overview_request("Lister les informations de la lettre.")
+        )
+        self.assertTrue(
+            is_document_overview_request(
+                "What is the purpose and main information in this document?"
+            )
+        )
 
     def test_answer_keeps_page_citation_and_scoped_evidence(self) -> None:
         pipeline = RAGPipeline(
