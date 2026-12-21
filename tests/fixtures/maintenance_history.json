@@ -1,0 +1,48 @@
+{
+  "purpose": "Controlled local evaluation fixtures; not production maintenance history.",
+  "interventions": [
+    {
+      "intervention_id": "FIXTURE-INT-001",
+      "equipment_id": "PANEL-01",
+      "occurred_at": "2026-01-15T09:30:00+00:00",
+      "symptom": "Orange indicator remained lit after restart.",
+      "diagnosis": "Fixture diagnosis for retrieval evaluation.",
+      "action_taken": "Inspected the indicator wiring and recorded the result.",
+      "severity": "medium",
+      "status": "closed",
+      "source_reference": "fixture:review-required"
+    },
+    {
+      "intervention_id": "FIXTURE-INT-002",
+      "equipment_id": "PANEL-01",
+      "occurred_at": "2026-02-03T14:10:00+00:00",
+      "symptom": "Panel display was intermittent.",
+      "diagnosis": "Fixture diagnosis for retrieval evaluation.",
+      "action_taken": "Re-seated the display connector and monitored operation.",
+      "severity": "high",
+      "status": "closed",
+      "source_reference": "fixture:review-required"
+    }
+  ],
+  "tickets": [
+    {
+      "ticket_id": "FIXTURE-TKT-001",
+      "equipment_id": "PANEL-01",
+      "fault_symptom": "Orange indicator remained lit after restart.",
+      "severity": "medium",
+      "recommended_action": "Inspect the indicator wiring.",
+      "source_references": ["[maintenance history, intervention history FIXTURE-INT-001]"],
+      "draft": {
+        "equipment_id": "PANEL-01",
+        "fault_symptom": "Orange indicator remained lit after restart.",
+        "severity": "medium",
+        "recommended_action": "Inspect the indicator wiring.",
+        "source_references": ["fixture:review-required"],
+        "status": "draft"
+      },
+      "status": "open",
+      "approved_by": "fixture-reviewer",
+      "approved_at": "2026-02-03T15:00:00+00:00"
+    }
+  ]
+}

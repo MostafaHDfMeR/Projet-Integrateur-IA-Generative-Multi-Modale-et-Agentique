@@ -13,6 +13,14 @@ DOCUMENT_ID_METADATA_KEY = "maintidoc_document_id"
 TEXT_TABLE_NAME = "maintidoc_documents"
 IMAGE_TABLE_NAME = "maintidoc_image_clip"
 
+# Shared retrieval and conversation contracts.
+# Conservative starting floor from the labelled sample-paper calibration smoke
+# set. Re-run scripts/calibrate_retrieval_thresholds.py with representative
+# manuals before changing this value for another corpus.
+TEXT_RELEVANCE_THRESHOLD = 0.54
+CLIP_RELEVANCE_THRESHOLD = 0.24
+MAX_HISTORY_EXCHANGES = 4
+
 
 @dataclass(frozen=True)
 class MaintiDocSettings:
@@ -52,5 +60,5 @@ def load_settings(project_root: Path | None = None) -> MaintiDocSettings:
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         llm_model=os.getenv("LLM_MODEL", "qwen:latest"),
         agent_model=os.getenv("AGENT_MODEL", "qwen3:latest"),
-        vlm_model=os.getenv("VLM_MODEL", "qwen3-vl:2b"),
+        vlm_model=os.getenv("VLM_MODEL", "qwen3-vl:2b-instruct"),
     )

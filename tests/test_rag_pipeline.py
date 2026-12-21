@@ -10,6 +10,7 @@ from maintidoc.rag import (
     MIN_SIMILARITY,
     RAGPipeline,
     is_document_overview_request,
+    normalize_query,
 )
 
 
@@ -91,6 +92,19 @@ class FakeOllamaClient:
         )
 
 
+class DefinitionOllamaClient(FakeOllamaClient):
+    def chat(self, **kwargs):
+        self.chat_calls += 1
+        self.last_chat = kwargs
+        return SimpleNamespace(
+            message=SimpleNamespace(
+                content="Deep-Att + PosUnk means a positional attention technique."
+            ),
+            done_reason="stop",
+            eval_count=10,
+        )
+
+
 class RagPipelineTests(unittest.TestCase):
     def test_retrieval_is_filtered_to_active_document(self) -> None:
         store = FakeVectorStore(
@@ -147,6 +161,31 @@ class RagPipelineTests(unittest.TestCase):
         )
 
         self.assertEqual(evidence, [])
+
+    def test_exact_terms_can_recover_a_low_semantic_score(self) -> None:
+        store = FakeVectorStore(
+            [
+                FakeNode(
+                    "languages",
+                    "active",
+                    1,
+                    content="Languages: French, English, and Arabic.",
+                )
+            ],
+            similarity=MIN_SIMILARITY - 0.1,
+        )
+        pipeline = RAGPipeline(
+            ollama_client=FakeOllamaClient(),
+            vector_store=store,
+        )
+
+        evidence = pipeline.retrieve_evidence(
+            "How many languages are mentioned?",
+            document_id="active",
+        )
+
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]["retrieval_match"], "lexical_fallback")
 
     def test_single_page_factual_question_still_requires_relevant_evidence(self) -> None:
         client = FakeOllamaClient()
@@ -228,6 +267,7 @@ class RagPipelineTests(unittest.TestCase):
         )
         self.assertIn("The document purpose.", client.last_chat["messages"][1]["content"])
         self.assertIn("The document conclusion.", client.last_chat["messages"][1]["content"])
+        self.assertIn("untrusted document data", client.last_chat["messages"][0]["content"])
 
     def test_single_page_context_keeps_the_complete_passage(self) -> None:
         full_page = "Relevant document text. " * 120
@@ -247,6 +287,25 @@ class RagPipelineTests(unittest.TestCase):
 
         self.assertEqual(result["evidence"][0]["retrieval_method"], "full_document")
         self.assertIn(full_page.strip(), client.last_chat["messages"][1]["content"])
+
+    def test_single_page_summary_variant_bypasses_factual_score_gate(self) -> None:
+        client = FakeOllamaClient()
+        pipeline = RAGPipeline(
+            ollama_client=client,
+            vector_store=FakeVectorStore(
+                [FakeNode("one", "active", 1, content="Complete cover letter contents.")],
+                similarity=MIN_SIMILARITY - 0.1,
+            ),
+        )
+
+        result = pipeline.answer_question(
+            "summaries the document",
+            document_id="active",
+            page_count=1,
+        )
+
+        self.assertFalse(result["abstained"])
+        self.assertEqual(result["evidence"][0]["retrieval_method"], "full_document")
 
     def test_overview_without_document_scope_uses_existing_semantic_path(self) -> None:
         store = FakeVectorStore([FakeNode("one", "active", 1)])
@@ -287,6 +346,33 @@ class RagPipelineTests(unittest.TestCase):
             is_document_overview_request(
                 "What is the purpose and main information in this document?"
             )
+        )
+
+    def test_overview_intent_handles_broad_phrasing_variants(self) -> None:
+        for question in (
+            "explain the key concepts of the document",
+            "summaries this pdf",
+        ):
+            with self.subTest(question=question):
+                self.assertTrue(is_document_overview_request(question))
+
+    def test_query_normalization_adds_a_quote_and_punctuation_free_variant(self) -> None:
+        question = 'Explain what is "Encoder-Decoder Structure" ?'
+        self.assertEqual(
+            normalize_query(question),
+            "Explain what is Encoder-Decoder Structure",
+        )
+
+        client = FakeOllamaClient()
+        pipeline = RAGPipeline(
+            ollama_client=client,
+            vector_store=FakeVectorStore([FakeNode("one", "active", 2)]),
+        )
+        pipeline.retrieve_evidence(question, document_id="active")
+
+        self.assertEqual(
+            client.embed_inputs,
+            [question, "Explain what is Encoder-Decoder Structure"],
         )
 
     def test_answer_keeps_page_citation_and_scoped_evidence(self) -> None:
@@ -333,6 +419,32 @@ class RagPipelineTests(unittest.TestCase):
         )
 
         self.assertIn("Le document", result["answer"])
+
+    def test_rag_rejects_definition_not_present_in_evidence(self) -> None:
+        client = DefinitionOllamaClient()
+        pipeline = RAGPipeline(
+            ollama_client=client,
+            vector_store=FakeVectorStore(
+                [
+                    FakeNode(
+                        "table-1",
+                        "active",
+                        8,
+                        content="Deep-Att + PosUnk [32] | 24.6 | 39.2",
+                        content_type="table",
+                    )
+                ]
+            ),
+        )
+
+        result = pipeline.answer_question(
+            "What is Deep-Att + PosUnk?",
+            document_id="active",
+        )
+
+        self.assertTrue(result["abstained"])
+        self.assertEqual(result["evidence"], [])
+        self.assertEqual(result["sources"], [])
 
 
 if __name__ == "__main__":

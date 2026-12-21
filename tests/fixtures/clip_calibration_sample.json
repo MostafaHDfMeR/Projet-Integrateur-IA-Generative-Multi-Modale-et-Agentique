@@ -1,0 +1,15 @@
+{
+  "purpose": "Sample-paper CLIP smoke data only; not representative of multiple manuals.",
+  "cases": [
+    {
+      "document_id": "9968d244afae96d7f370575919ca115015e52ff6ebb731a87d46a1a46c07419b",
+      "question": "Show the attention architecture figure.",
+      "relevant_pages": [3, 4]
+    },
+    {
+      "document_id": "9968d244afae96d7f370575919ca115015e52ff6ebb731a87d46a1a46c07419b",
+      "question": "Show the table comparison figure.",
+      "relevant_pages": [8, 9]
+    }
+  ]
+}

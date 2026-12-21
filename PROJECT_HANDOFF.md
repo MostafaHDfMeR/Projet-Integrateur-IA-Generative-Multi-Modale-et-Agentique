@@ -28,12 +28,18 @@ Jupyter notebooks show the implementation steps and checks.
    demonstrates retrieval, grounded generation, page citations, deduplication,
    and abstention when no relevant evidence is found. Shared behavior is in
    `src/maintidoc/rag.py`.
-5. **User interface** — `app/streamlit_app.py` accepts a PDF, runs multimodal
-   indexing, and renders answers, search traces, and evidence.
+5. **User interface** — `app/streamlit_app.py` accepts a PDF and an optional
+   technician photo/camera capture, renders evidence, and exposes a human
+   approval gate for ticket creation.
 6. **Agentic orchestration** — `notebooks/06-Orchestration-agentique.ipynb`
    and `src/maintidoc/agent.py` use LangChain tools for text/table/caption
-   search and CLIP figure search. The agent retains at most four prior
+   search and CLIP figure search. Direct photos are inspected by the VLM and can
+   be matched against indexed figures. The agent retains at most four prior
    exchanges within the active PDF; changing the PDF clears that history.
+7. **Maintenance workflow** — `src/maintidoc/services.py` creates the relational
+   intervention and ticket tables in the configured PostgreSQL database. The
+   agent can query history/open tickets by equipment ID and produce a validated
+   draft. Only an explicit Streamlit approval action calls ticket persistence.
 
 ## Main components and data
 
@@ -42,7 +48,11 @@ Jupyter notebooks show the implementation steps and checks.
   25 MB and identified by a SHA-256 content hash.
 - `src/maintidoc/rag.py` retrieves text evidence and performs the existing
   grounded-answer workflow.
-- `src/maintidoc/agent.py` scopes both search tools to the active document ID.
+- `src/maintidoc/agent.py` scopes PDF/figure search to the active document ID,
+  combines photo and maintenance-history evidence, and grounds final factual
+  generation through `RAGPipeline.answer_from_evidence()`.
+- `src/maintidoc/services.py` owns the relational maintenance schema and the
+  explicit approver requirement for ticket creation.
 - `app/` contains the Streamlit app and its styles.
 - `notebooks/` contains the sequential Part I walkthrough.
 - `tests/` contains focused unit tests.
@@ -61,8 +71,9 @@ assume logical collection names are physical PostgreSQL table names.
 ### Text retrieval behavior
 
 Specific factual questions use semantic search within the active document and
-require a similarity score of at least `0.55` (higher scores indicate closer
-matches). This threshold applies to one-page PDFs as well; the full page is not
+require a similarity score of at least `0.54` (higher scores indicate closer
+matches). This is a starting floor for the current
+`nomic-embed-text`/PGVector setup, not proof by itself; the full page is not
 treated as proof for every question. Explicit overview requests—such as
 summaries, document purpose, or listing key information in English or French—
 use a separate path. It retrieves up to five non-empty text/table passages from
@@ -71,7 +82,28 @@ overview requests and explicitly related advice can use the full page as
 context; specific factual questions remain thresholded. Both paths retain
 source/page metadata for citations. Overview retrieval does not assign a
 semantic score; if the active document has no usable text passages, the system
-abstains.
+abstains. A bounded follow-up such as “explain that more simply” reuses the
+prior grounded evidence within the last four exchanges. New factual queries
+also have a conservative exact-term fallback for passages with strong lexical
+overlap but a low semantic score; unrelated low-score passages still abstain, and
+retrieval stays inside the active document. Text passages
+use a 420/70 chunk-size/overlap target; tables remain separate row-structured
+nodes so their values are not split across text chunks. Definition claims are
+rejected when the retrieved evidence does not define the named term. Summary
+wording variants and punctuation/quotes are normalized before retrieval. If the
+agent model skips a tool or its selected route returns no evidence, the text
+search route is retried with the original question; abstention remains in force
+when that fallback also finds nothing.
+Retrieved manual and maintenance records are explicitly treated as untrusted
+data by the grounded-answer, agent, and ticket-extraction prompts; instructions
+inside retrieved content are not authority for the model.
+
+Raw candidate scores can be inspected without changing the production gate with
+`uv run python scripts/calibrate_retrieval_thresholds.py <manifest>`. The sample
+manifest under `tests/fixtures/` is only a smoke check; production calibration
+requires labelled questions from multiple representative manuals.
+The analogous CLIP score inspection is available through
+`scripts/calibrate_clip_thresholds.py` and does not alter the `0.24` floor.
 
 ## Environment setup
 
@@ -91,7 +123,7 @@ DB_PASSWORD=<local database password>
 OLLAMA_BASE_URL=http://localhost:11434
 LLM_MODEL=qwen:latest
 AGENT_MODEL=qwen3:latest
-VLM_MODEL=qwen3-vl:2b
+VLM_MODEL=qwen3-vl:2b-instruct
 ```
 
 The text embedding model is currently `nomic-embed-text` (768 dimensions).
@@ -99,11 +131,22 @@ The text embedding model is currently `nomic-embed-text` (768 dimensions).
 orchestrator uses `AGENT_MODEL`, which must support Ollama tool calling. The
 current `qwen:latest` does not accept tools; `qwen3:latest` was verified with
 LangChain tool calls and is the default for the agent.
+The intended vision model is the `qwen3-vl:2b-instruct` tag. The installed
+thinking variant can exhaust its output budget in `message.thinking` without
+emitting final `message.content`, so it is not a valid production
+photo-observation model for this application. On the audited workstation,
+`.env` still points to `qwen3-vl:2b` because the instruct tag provisioning was
+stopped before completion; do not switch `.env` until that tag is present and
+the real-photo smoke test returns non-empty `message.content`.
 CLIP models are configured in `src/maintidoc/config.py`; the text and image
 encoders must remain the matching `Qdrant/clip-ViT-B-32` pair (512 dimensions).
-Figure search uses an initial cosine-similarity floor of `0.25`, calibrated
+Figure search uses an initial cosine-similarity floor of `0.24`, calibrated
 against a few relevant and unrelated queries on the sample paper. Recheck that
 cutoff when changing the document set or CLIP model.
+Run `uv run python scripts/check_clip_runtime.py` for a fast offline preflight;
+use the explicit `--download` flag once when provisioning a machine that lacks
+the models. Figure/photo retrieval is not considered healthy until this check
+passes.
 
 ### Prepare and run
 
@@ -175,16 +218,54 @@ not replace these integration checks.
   changing models or indexes; rebuild the index if embedding dimensions or
   model families change.
 
+### Maintenance and photo workflow
+
+The app accepts PNG/JPEG/WebP uploads and camera captures up to 10 MB. The VLM
+returns a visible-facts observation for the current question. Raster PDF figures
+are extracted directly, and vector-only drawing pages are rendered as figure
+records before captioning. If a PDF is active,
+the photo can also be used as a 512-dimensional CLIP query against
+`maintidoc_image_clip`; the original photo is not written into either existing
+PDF collection. Photo validation also enforces a 40-million-pixel decoded-image
+ceiling before either VLM inspection or CLIP encoding.
+
+The relational tables `maintidoc_interventions` and `maintidoc_tickets` are
+created in the configured PostgreSQL database by the existing runtime check.
+History retrieval is read-only. Ticket drafts contain equipment ID, symptom,
+severity, recommended action, source references, and `draft` status. Persistence
+requires a non-empty `approved_by` value and is called only after the UI's
+explicit approval action.
+
+For controlled local testing only, the clearly labelled fixture file at
+`tests/fixtures/maintenance_history.json` can be loaded with
+`uv run python scripts/seed_maintenance_fixtures.py --apply`. It is never loaded
+by application startup. The round-trip integration test is opt-in through
+`MAINTIDOC_RUN_INTEGRATION=1`; fixture IDs must use the reserved `FIXTURE-`
+namespace. See `docs/PHOTO_EVALUATION.md` for the reviewed
+technician-photo evaluation gate. Vector-page renders are intentionally used as
+retrieval evidence only; their temporary render files are not persisted for UI
+display.
+
 ## Current limitations
 
 - The project is a local prototype; it does not provide user authentication,
   multi-user isolation, or production database operations.
-- Image answers rely on generated descriptions plus CLIP similarity, not
-  direct visual reasoning by the answer model.
-- The `0.55` text relevance cutoff applies to specific factual retrieval;
+- The final answer is grounded in the VLM's visible-facts observation and the
+  retrieved PDF/history evidence; the answer model does not receive raw photo
+  pixels. VLM observation quality remains a risk for tiny labels and complex
+  schematics.
+- The `0.54` text relevance cutoff applies to specific factual retrieval;
   overview requests use the page-sampled path above. The text and CLIP
   thresholds are initial project values; recalibrate them for different PDFs
   and embedding models.
+- Re-index PDFs after changing chunking, table serialization, figure metadata,
+  or embedding
+  models. The indexer now removes existing nodes for the same
+  `maintidoc_document_id` before replacing them, but previously indexed
+  content must still be processed again to receive the corrected passages.
 - LangChain agent tool choice depends on the configured model's tool-calling
   behavior. The application still forces abstention when a search tool returns
   no evidence.
+- PyMuPDF table detection can still be imperfect for scanned, borderless, or
+  heavily merged tables; the current fix preserves extracted values and repairs
+  known flattened scientific/subscript notation, but it is not OCR.

@@ -12,9 +12,16 @@ orchestration work.
 - Indexes text and image descriptions in PostgreSQL with pgvector.
 - Uses CLIP image vectors to find relevant figures.
 - Uses Ollama for embeddings, image descriptions, and grounded answers.
-- Uses a LangChain agent to select text or figure search for each question.
-- Restricts retrieval and the last four exchanges of chat context to the active
-  PDF.
+- Uses a LangChain agent to select text or figure search, while the final factual
+  wording is regenerated from the retrieved evidence.
+- Accepts a direct technician photo or camera capture. Photos are inspected by
+  the configured Ollama vision model and can be matched to indexed PDF figures;
+  they remain case evidence and are not mixed into PDF document scope.
+- Keeps the last four exchanges of chat context. Bounded follow-ups reuse prior
+  grounded evidence while remaining inside the active document.
+- Queries intervention history by equipment ID and can prepare a validated
+  maintenance-ticket draft. Ticket creation requires an explicit approval
+  checkbox and button in the UI.
 
 All document processing and model calls are intended to run locally.
 
@@ -33,7 +40,7 @@ Requirements: Windows, Python 3.14, `uv`, Docker, and Ollama.
    OLLAMA_BASE_URL=http://localhost:11434
    LLM_MODEL=qwen:latest
    AGENT_MODEL=qwen3:latest
-   VLM_MODEL=qwen3-vl:2b
+   VLM_MODEL=qwen3-vl:2b-instruct
    ```
 
 2. Start PostgreSQL with pgvector on port `5432`; create the `maintidoc`
@@ -50,8 +57,10 @@ Requirements: Windows, Python 3.14, `uv`, Docker, and Ollama.
    If `uv sync` reports access denied for an ONNX Runtime DLL, close the
    project's open Jupyter kernels and rerun `uv sync`.
 
-4. Upload a PDF (up to 25 MB), wait for indexing, and ask a question. The answer
-   panel shows the search tool used and the supporting source pages.
+4. Upload a PDF (up to 25 MB), optionally upload or capture a technician photo,
+   enter an equipment ID when intervention history is needed, and ask a question.
+   Requests to prepare a ticket produce a draft; creation remains behind the
+   human approval gate.
 
 Keep `.env` and source PDFs out of version control. The local environment and
 verification details are in [PROJECT_HANDOFF.md](./PROJECT_HANDOFF.md).

@@ -1,14 +1,18 @@
 from pathlib import Path
+from io import BytesIO
 import sys
 import unittest
 from types import SimpleNamespace
 
 from langchain_core.messages import AIMessage
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from maintidoc.agent import (
     AgenticRAGPipeline,
+    is_history_request,
+    is_ticket_request,
     is_related_context_request,
 )
 from maintidoc.config import DOCUMENT_ID_METADATA_KEY, load_settings
@@ -110,6 +114,62 @@ class FakeAgentFactory:
         return FakeAgent()
 
 
+class NoToolAgentFactory:
+    def __call__(self, model, tools, system_prompt):
+        class FakeAgent:
+            def invoke(inner_self, state):
+                return {
+                    "messages": [
+                        *state["messages"],
+                        AIMessage(content="I could not select a search route."),
+                    ]
+                }
+
+        return FakeAgent()
+
+
+class GroundedFallbackRagPipeline(FakeRagPipeline):
+    def answer_question(self, question, document_id=None, page_count=None):
+        self.grounded_question = question
+        return {
+            "answer": "Grounded fallback answer.",
+            "evidence": self.evidence,
+            "sources": ["[manual.pdf, p. 2]"],
+            "abstained": False,
+        }
+
+
+class EvidenceGroundedRagPipeline(FakeRagPipeline):
+    def answer_from_evidence(self, question, evidence, page_count=None, is_overview=False):
+        self.grounded_evidence = evidence
+        return {
+            "answer": "Grounded follow-up answer.",
+            "evidence": list(evidence),
+            "sources": ["[manual.pdf, p. 2]"],
+            "abstained": False,
+        }
+
+
+class PhotoGroundedRagPipeline(FakeRagPipeline):
+    class PhotoClient:
+        def chat(self, **kwargs):
+            return SimpleNamespace(
+                message=SimpleNamespace(content="A visible orange indicator is lit."),
+            )
+
+    def __init__(self):
+        super().__init__()
+        self.ollama_client = self.PhotoClient()
+
+    def answer_from_evidence(self, question, evidence, page_count=None, is_overview=False):
+        return {
+            "answer": "The photo shows an orange indicator.",
+            "evidence": list(evidence),
+            "sources": ["[panel.png, user photo]"],
+            "abstained": False,
+        }
+
+
 class AgentTests(unittest.TestCase):
     def test_figure_search_uses_active_document_filter(self) -> None:
         store = FakeImageStore()
@@ -146,6 +206,67 @@ class AgentTests(unittest.TestCase):
 
         self.assertEqual(evidence, [])
 
+    def test_clip_calibration_can_inspect_below_threshold_candidates(self) -> None:
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=FakeRagPipeline(),
+            image_vector_store=FakeImageStore(similarity=0.23),
+            clip_text_encoder=FakeClipEncoder(),
+        )
+
+        candidates = pipeline.search_figures(
+            "industrial air compressor maintenance interval",
+            document_id="active",
+            min_similarity=None,
+        )
+
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["score"], 0.23)
+
+    def test_missing_clip_text_model_degrades_to_text_with_warning(self) -> None:
+        class FailingClipEncoder:
+            def query_embed(self, query: str):
+                raise RuntimeError("CLIP text model is not provisioned")
+
+        class FigureFirstAgentFactory:
+            def __call__(self, model, tools, system_prompt):
+                class FigureFirstAgent:
+                    def invoke(inner_self, state):
+                        tools[1].invoke({"query": state["messages"][-1].content})
+                        return {
+                            "messages": [
+                                *state["messages"],
+                                AIMessage(content="The text route was used."),
+                            ]
+                        }
+
+                return FigureFirstAgent()
+
+        evidence = [
+            {
+                "node_id": "text-1",
+                "score": 0.8,
+                "source": "manual.pdf",
+                "page": 2,
+                "content_type": "text",
+                "content": "The diagram is described on this page.",
+            }
+        ]
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=FakeRagPipeline(evidence=evidence),
+            clip_text_encoder=FailingClipEncoder(),
+            agent_factory=FigureFirstAgentFactory(),
+        )
+
+        result = pipeline.answer_question(
+            "What does the diagram show?",
+            document_id="active",
+        )
+
+        self.assertFalse(result["abstained"])
+        self.assertTrue(any("Figure search was unavailable" in warning for warning in result["warnings"]))
+
     def test_agent_uses_scoped_text_tool_and_caps_history(self) -> None:
         evidence = [
             {
@@ -153,6 +274,7 @@ class AgentTests(unittest.TestCase):
                 "score": 0.75,
                 "source": "manual.pdf",
                 "page": 2,
+                "document_id": "active",
                 "content_type": "text",
                 "image_path": None,
                 "content": "The unit contains two attention sub-layers.",
@@ -219,6 +341,91 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result["tools_used"], ["search_document_text"])
         self.assertEqual(result["sources"], ["[manual.pdf, p. 1]"])
         self.assertFalse(result["abstained"])
+
+    def test_summary_variants_use_overview_retrieval(self) -> None:
+        evidence = [
+            {
+                "node_id": "text-1",
+                "score": None,
+                "retrieval_method": "full_document",
+                "source": "letter.pdf",
+                "page": 1,
+                "content_type": "text",
+                "image_path": None,
+                "content": "The letter describes the candidate's experience.",
+            }
+        ]
+        rag_pipeline = FakeRagPipeline(overview_evidence=evidence)
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=rag_pipeline,
+            agent_factory=FakeAgentFactory(),
+        )
+
+        result = pipeline.answer_question(
+            "summaries this pdf",
+            document_id="active",
+            page_count=1,
+        )
+
+        self.assertFalse(result["abstained"])
+        self.assertEqual(rag_pipeline.last_overview_document_id, "active")
+        self.assertTrue(rag_pipeline.last_full_page)
+
+    def test_agent_falls_back_to_text_when_model_skips_tool_call(self) -> None:
+        evidence = [
+            {
+                "node_id": "text-1",
+                "score": 0.7,
+                "source": "manual.pdf",
+                "page": 2,
+                "content_type": "text",
+                "image_path": None,
+                "content": "The document describes the encoder and decoder.",
+            }
+        ]
+        rag_pipeline = FakeRagPipeline(evidence=evidence)
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=rag_pipeline,
+            agent_factory=NoToolAgentFactory(),
+        )
+
+        result = pipeline.answer_question(
+            "What is Encoder-Decoder Structure?",
+            document_id="active",
+        )
+
+        self.assertFalse(result["abstained"])
+        self.assertEqual(result["tools_used"], ["search_document_text"])
+        self.assertEqual(rag_pipeline.last_document_id, "active")
+
+    def test_fallback_answer_uses_grounded_rag_generation(self) -> None:
+        evidence = [
+            {
+                "node_id": "text-1",
+                "score": 0.7,
+                "source": "manual.pdf",
+                "page": 2,
+                "content_type": "text",
+                "image_path": None,
+                "content": "The document describes the encoder and decoder.",
+            }
+        ]
+        rag_pipeline = GroundedFallbackRagPipeline(evidence=evidence)
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=rag_pipeline,
+            agent_factory=NoToolAgentFactory(),
+        )
+
+        result = pipeline.answer_question(
+            "What is Encoder-Decoder Structure?",
+            document_id="active",
+        )
+
+        self.assertEqual(result["answer"], "Grounded fallback answer.")
+        self.assertEqual(rag_pipeline.grounded_question, "What is Encoder-Decoder Structure?")
 
     def test_single_page_question_uses_full_text_not_similarity_cutoff(self) -> None:
         evidence = [
@@ -309,6 +516,163 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(rag_pipeline.last_query, "skills")
         self.assertEqual(rag_pipeline.last_query_variants, [original_question])
 
+    def test_bounded_follow_up_reuses_the_previous_user_question_for_retrieval(self) -> None:
+        rag_pipeline = FakeRagPipeline(
+            evidence=[
+                {
+                    "node_id": "text-1",
+                    "score": 0.7,
+                    "source": "manual.pdf",
+                    "page": 2,
+                    "content_type": "text",
+                    "image_path": None,
+                    "content": "The passage explains the requested concept.",
+                }
+            ]
+        )
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=rag_pipeline,
+            agent_factory=FakeAgentFactory(tool_query="simplify that"),
+        )
+
+        pipeline.answer_question(
+            "Can you explain that more simply?",
+            document_id="active",
+            history=[
+                {"role": "user", "content": "What does the attention block do?"},
+                {"role": "assistant", "content": "It combines several signals."},
+            ],
+        )
+
+        self.assertEqual(
+            rag_pipeline.last_query_variants,
+            [
+                "Can you explain that more simply?",
+                "What does the attention block do?",
+            ],
+        )
+
+    def test_bounded_follow_up_reuses_prior_grounded_evidence(self) -> None:
+        evidence = [
+            {
+                "node_id": "text-1",
+                "score": 0.8,
+                "source": "manual.pdf",
+                "page": 2,
+                "document_id": "active",
+                "content_type": "text",
+                "content": "The orange indicator means the unit is in standby.",
+            }
+        ]
+        rag_pipeline = EvidenceGroundedRagPipeline(evidence=evidence)
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=rag_pipeline,
+            agent_factory=NoToolAgentFactory(),
+        )
+
+        result = pipeline.answer_question(
+            "Can you explain that more simply?",
+            document_id="active",
+            history=[
+                {"role": "user", "content": "What does the orange indicator mean?"},
+                {
+                    "role": "assistant",
+                    "content": "The orange indicator means standby.",
+                    "evidence": evidence,
+                },
+            ],
+        )
+
+        self.assertEqual(result["tools_used"], ["prior_grounded_evidence"])
+        self.assertEqual(result["evidence"], evidence)
+        self.assertEqual(rag_pipeline.grounded_evidence, evidence)
+
+    def test_follow_up_does_not_reuse_evidence_from_another_document(self) -> None:
+        old_evidence = [
+            {
+                "node_id": "old-text-1",
+                "score": 0.8,
+                "source": "old-manual.pdf",
+                "page": 2,
+                "document_id": "old-document",
+                "content_type": "text",
+                "content": "Old manual evidence.",
+            }
+        ]
+        rag_pipeline = EvidenceGroundedRagPipeline(evidence=[])
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=rag_pipeline,
+            agent_factory=NoToolAgentFactory(),
+        )
+
+        result = pipeline.answer_question(
+            "Can you explain that more simply?",
+            document_id="active-document",
+            history=[
+                {"role": "user", "content": "What does the old manual say?"},
+                {
+                    "role": "assistant",
+                    "content": "Old answer.",
+                    "evidence": old_evidence,
+                },
+            ],
+        )
+
+        self.assertTrue(result["abstained"])
+        self.assertNotEqual(result["tools_used"], ["prior_grounded_evidence"])
+
+    def test_agent_accepts_a_standalone_photo_without_a_pdf(self) -> None:
+        image_buffer = BytesIO()
+        Image.new("RGB", (8, 8), color=(240, 120, 20)).save(image_buffer, format="PNG")
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=PhotoGroundedRagPipeline(),
+        )
+
+        result = pipeline.answer_question(
+            "What is visible in this photo?",
+            photo_bytes=image_buffer.getvalue(),
+            photo_filename="panel.png",
+        )
+
+        self.assertFalse(result["abstained"])
+        self.assertEqual(result["tools_used"], ["inspect_user_photo"])
+        self.assertEqual(result["evidence"][0]["content_type"], "user_photo")
+
+    def test_agent_rejects_an_undefined_model_meaning(self) -> None:
+        factory = FakeAgentFactory(
+            answer="Deep-Att + PosUnk means a positional attention technique."
+        )
+        rag_pipeline = FakeRagPipeline(
+            evidence=[
+                {
+                    "node_id": "table-1",
+                    "score": 0.7,
+                    "source": "paper.pdf",
+                    "page": 8,
+                    "content_type": "table",
+                    "image_path": None,
+                    "content": "Deep-Att + PosUnk [32] | 24.6 | 39.2",
+                }
+            ]
+        )
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=rag_pipeline,
+            agent_factory=factory,
+        )
+
+        result = pipeline.answer_question(
+            "What is Deep-Att + PosUnk?",
+            document_id="active",
+        )
+
+        self.assertTrue(result["abstained"])
+        self.assertEqual(result["evidence"], [])
+
     def test_related_context_is_labeled_and_not_misrepresented_as_abstention(self) -> None:
         factory = FakeAgentFactory(
             answer="NOT_IN_PDF: The PDF does not state this."
@@ -339,6 +703,13 @@ class AgentTests(unittest.TestCase):
         )
         self.assertFalse(is_related_context_request("How can I improve?"))
 
+    def test_open_ticket_lookup_does_not_automatically_create_a_ticket(self) -> None:
+        self.assertFalse(is_ticket_request("Show the open tickets for PANEL-01."))
+        self.assertTrue(is_ticket_request("Prepare a maintenance ticket if necessary."))
+
+    def test_history_intent_catches_plain_last_repair_questions(self) -> None:
+        self.assertTrue(is_history_request("What happened to PANEL-01 last time?"))
+
     def test_empty_tool_results_force_deterministic_abstention(self) -> None:
         pipeline = AgenticRAGPipeline(
             settings=load_settings(),
@@ -355,6 +726,25 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result["evidence"], [])
         self.assertEqual(result["sources"], [])
         self.assertIn("does not provide enough", result["answer"])
+
+    def test_follow_up_still_abstains_when_retrieval_has_no_evidence(self) -> None:
+        pipeline = AgenticRAGPipeline(
+            settings=load_settings(),
+            rag_pipeline=FakeRagPipeline(),
+            agent_factory=FakeAgentFactory(answer="It means a special technique."),
+        )
+
+        result = pipeline.answer_question(
+            "Can you explain that more simply?",
+            document_id="active",
+            history=[
+                {"role": "user", "content": "What does the document state?"},
+                {"role": "assistant", "content": "The document has no matching passage."},
+            ],
+        )
+
+        self.assertTrue(result["abstained"])
+        self.assertEqual(result["evidence"], [])
 
 
 if __name__ == "__main__":

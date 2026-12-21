@@ -1,0 +1,25 @@
+{
+  "purpose": "Sample-paper calibration smoke data only; not representative of multiple manuals.",
+  "cases": [
+    {
+      "document_id": "9968d244afae96d7f370575919ca115015e52ff6ebb731a87d46a1a46c07419b",
+      "question": "What is the role of positional encoding?",
+      "relevant_pages": [5, 6]
+    },
+    {
+      "document_id": "9968d244afae96d7f370575919ca115015e52ff6ebb731a87d46a1a46c07419b",
+      "question": "What is the complexity of self-attention?",
+      "relevant_pages": [6]
+    },
+    {
+      "document_id": "9968d244afae96d7f370575919ca115015e52ff6ebb731a87d46a1a46c07419b",
+      "question": "What BLEU scores are shown in the comparison table?",
+      "relevant_pages": [8]
+    },
+    {
+      "document_id": "9968d244afae96d7f370575919ca115015e52ff6ebb731a87d46a1a46c07419b",
+      "question": "What is the maintenance schedule for the pump?",
+      "relevant_pages": []
+    }
+  ]
+}
