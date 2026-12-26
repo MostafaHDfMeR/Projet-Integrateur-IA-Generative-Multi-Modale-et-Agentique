@@ -138,8 +138,9 @@ def inspect_user_photo(
     client = ollama_client or ollama.Client(host=active_settings.ollama_base_url)
     observation = ""
     vision_unavailable = False
-    try:
-        for _ in range(2):
+    last_error: Exception | None = None
+    for _ in range(2):
+        try:
             response = client.chat(
                 model=active_settings.vlm_model,
                 messages=[
@@ -163,7 +164,10 @@ def inspect_user_photo(
             )
             if observation:
                 break
-    except Exception:
+        except Exception as error:
+            last_error = error
+            continue
+    if last_error is not None and not observation:
         # A direct photo is optional case evidence. Preserve the safe abstention
         # contract when Ollama is unavailable instead of turning the whole chat
         # turn into an unhandled application error.

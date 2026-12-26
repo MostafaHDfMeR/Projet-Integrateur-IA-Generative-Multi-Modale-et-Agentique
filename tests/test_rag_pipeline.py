@@ -105,6 +105,30 @@ class DefinitionOllamaClient(FakeOllamaClient):
         )
 
 
+class LeakedThinkingOllamaClient(FakeOllamaClient):
+    def chat(self, **kwargs):
+        self.chat_calls += 1
+        self.last_chat = kwargs
+        return SimpleNamespace(
+            message=SimpleNamespace(
+                content="<think>unsupported hidden reasoning</think>Visible grounded answer."
+            ),
+            done_reason="stop",
+            eval_count=10,
+        )
+
+
+class ThinkingOnlyOllamaClient(FakeOllamaClient):
+    def chat(self, **kwargs):
+        self.chat_calls += 1
+        self.last_chat = kwargs
+        return SimpleNamespace(
+            message=SimpleNamespace(content="", thinking="hidden reasoning only"),
+            done_reason="length",
+            eval_count=256,
+        )
+
+
 class RagPipelineTests(unittest.TestCase):
     def test_retrieval_is_filtered_to_active_document(self) -> None:
         store = FakeVectorStore(
@@ -126,6 +150,71 @@ class RagPipelineTests(unittest.TestCase):
         self.assertEqual(len(evidence), 1)
         self.assertEqual(evidence[0]["source"], "active.pdf")
         self.assertEqual(store.last_query.filters.filters[0].value, "active")
+
+    def test_image_caption_is_not_factual_evidence_for_non_visual_question(self) -> None:
+        store = FakeVectorStore(
+            [
+                FakeNode(
+                    "caption",
+                    "active",
+                    5,
+                    content="A diagram of a transformer architecture.",
+                    content_type="image_caption",
+                )
+            ],
+            similarity=0.8,
+        )
+        pipeline = RAGPipeline(
+            ollama_client=FakeOllamaClient(),
+            vector_store=store,
+        )
+
+        evidence = pipeline.retrieve_evidence(
+            "What does the paper say about hydraulic pumps?",
+            document_id="active",
+        )
+
+        self.assertEqual(evidence, [])
+
+    def test_image_caption_remains_available_for_visual_question(self) -> None:
+        store = FakeVectorStore(
+            [
+                FakeNode(
+                    "caption",
+                    "active",
+                    5,
+                    content="A diagram of a transformer architecture.",
+                    content_type="image_caption",
+                )
+            ],
+            similarity=0.8,
+        )
+        pipeline = RAGPipeline(
+            ollama_client=FakeOllamaClient(),
+            vector_store=store,
+        )
+
+        evidence = pipeline.retrieve_evidence(
+            "What does the diagram show?",
+            document_id="active",
+        )
+
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]["content_type"], "image_caption")
+
+    def test_non_visual_retrieval_uses_a_wider_candidate_window(self) -> None:
+        store = FakeVectorStore([FakeNode("one", "active", 2)])
+        pipeline = RAGPipeline(
+            ollama_client=FakeOllamaClient(),
+            vector_store=store,
+        )
+
+        pipeline.retrieve_evidence(
+            "What does the paper say about hydraulic pumps?",
+            document_id="active",
+        )
+
+        self.assertEqual(store.last_query.similarity_top_k, 15)
 
     def test_retrieval_uses_original_and_agent_query_variants(self) -> None:
         client = FakeOllamaClient()
@@ -389,6 +478,36 @@ class RagPipelineTests(unittest.TestCase):
         self.assertFalse(result["abstained"])
         self.assertEqual(result["sources"], ["[active.pdf, p. 2]"])
         self.assertIn("[active.pdf, p. 2]", result["answer"])
+
+    def test_grounded_answer_removes_leaked_thinking_markup(self) -> None:
+        pipeline = RAGPipeline(
+            ollama_client=LeakedThinkingOllamaClient(),
+            vector_store=FakeVectorStore([FakeNode("one", "active", 2)]),
+        )
+
+        result = pipeline.answer_question(
+            "How does attention work?",
+            document_id="active",
+        )
+
+        self.assertFalse(result["abstained"])
+        self.assertIn("Visible grounded answer.", result["answer"])
+        self.assertNotIn("hidden reasoning", result["answer"])
+
+    def test_reasoning_only_grounded_answer_abstains_safely(self) -> None:
+        pipeline = RAGPipeline(
+            ollama_client=ThinkingOnlyOllamaClient(),
+            vector_store=FakeVectorStore([FakeNode("one", "active", 2)]),
+        )
+
+        result = pipeline.answer_question(
+            "How does attention work?",
+            document_id="active",
+        )
+
+        self.assertTrue(result["abstained"])
+        self.assertEqual(result["evidence"], [])
+        self.assertTrue(result["warnings"])
 
     def test_empty_retrieval_abstains_without_calling_the_llm(self) -> None:
         client = FakeOllamaClient()

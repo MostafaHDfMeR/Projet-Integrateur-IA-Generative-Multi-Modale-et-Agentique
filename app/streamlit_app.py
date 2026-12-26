@@ -22,10 +22,11 @@ from maintidoc.ingestion import (
     photo_id_for,
 )
 from maintidoc.rag import evidence_citation
+from maintidoc.ui_safety import escape_ui_text
 
 ASSETS_DIR = Path(__file__).with_name("assets")
-WORDMARK_PATH = ASSETS_DIR / "maintidoc-wordmark.png"
 EMBLEM_PATH = ASSETS_DIR / "maintidoc-emblem.png"
+
 
 st.set_page_config(
     page_title="MaintiDoc",
@@ -64,7 +65,11 @@ def _render_sources(evidence: list[dict[str, Any]]) -> None:
         citation = evidence_citation(item).strip("[]")
         if citation not in unique_sources:
             unique_sources.append(citation)
-    st.caption("Sources: " + " · ".join(unique_sources))
+    st.markdown(
+        f"<div class='source-summary'><span>Evidence</span>"
+        f"<strong>{escape_ui_text(' · '.join(unique_sources))}</strong></div>",
+        unsafe_allow_html=True,
+    )
 
     with st.expander(f"View evidence ({len(evidence)} passages)"):
         for index, item in enumerate(evidence, start=1):
@@ -79,8 +84,9 @@ def _render_sources(evidence: list[dict[str, Any]]) -> None:
                 else str(item.get("reference") or "case evidence")
             )
             st.markdown(
-                f"**{item['source']} · {location}** "
-                f"<span class='source-kind'>{item['content_type']}</span>",
+                f"**{escape_ui_text(item['source'])} · "
+                f"{escape_ui_text(location)}** "
+                f"<span class='source-kind'>{escape_ui_text(item['content_type'])}</span>",
                 unsafe_allow_html=True,
             )
             if item.get("content_type") == "table":
@@ -98,7 +104,7 @@ def _render_message(message: dict[str, Any], message_index: int) -> None:
         return
 
     with st.chat_message(role):
-        speaker = "Your question" if role == "user" else "MaintiDoc"
+        speaker = "You" if role == "user" else "MaintiDoc"
         st.markdown(
             f"<div class='turn-label'>{speaker}</div>",
             unsafe_allow_html=True,
@@ -106,8 +112,8 @@ def _render_message(message: dict[str, Any], message_index: int) -> None:
         if role == "assistant" and message.get("abstained"):
             st.markdown(
                 "<div class='evidence-note' role='status'>"
-                "<strong>Evidence check</strong>"
-                "<span>No supporting evidence was found for this question.</span>"
+                "<strong>No supporting evidence</strong>"
+                "<span>MaintiDoc did not find a passage it could safely use.</span>"
                 "</div>",
                 unsafe_allow_html=True,
             )
@@ -123,13 +129,21 @@ def _render_message(message: dict[str, Any], message_index: int) -> None:
                     "get_equipment_history": "Intervention history",
                 }
                 labels = [tool_labels.get(name, name) for name in tools_used]
-                st.caption("Evidence route: " + " · ".join(labels))
+                st.markdown(
+                    f"<div class='evidence-route'><span>Route</span>"
+                    f"<strong>{escape_ui_text(' · '.join(labels))}</strong></div>",
+                    unsafe_allow_html=True,
+                )
             _render_sources(message.get("evidence", []))
             for warning in message.get("warnings", []):
                 st.warning(warning)
             ticket_draft = message.get("ticket_draft")
             if ticket_draft:
-                st.markdown("**Maintenance ticket draft**")
+                st.markdown(
+                    "<div class='ticket-heading'><span>Next action</span>"
+                    "<strong>Maintenance ticket draft</strong></div>",
+                    unsafe_allow_html=True,
+                )
                 st.json(ticket_draft)
                 if message.get("ticket_result"):
                     st.success(
@@ -167,26 +181,34 @@ _initialize_session()
 settings = load_settings(PROJECT_ROOT)
 
 with st.sidebar:
-    st.image(str(WORDMARK_PATH), width=184)
-    st.caption("Maintenance document assistant")
+    brand_mark, brand_copy = st.columns([0.3, 1.7], vertical_alignment="center")
+    with brand_mark:
+        st.image(str(EMBLEM_PATH), width=38)
+    with brand_copy:
+        st.markdown(
+            "<div class='brand-name'>MaintiDoc</div>"
+            "<div class='brand-subtitle'>Maintenance workbench</div>",
+            unsafe_allow_html=True,
+        )
     st.divider()
-    st.markdown("### Current document")
+    st.markdown("<div class='sidebar-section-label'>Evidence workspace</div>", unsafe_allow_html=True)
+    st.caption("Add a manual, a photo, or both")
     uploaded_file = st.file_uploader(
-        "Upload a PDF",
+        "Manual PDF",
         type=["pdf"],
         max_upload_size=MAX_UPLOAD_BYTES // (1024 * 1024),
-        help="Text, tables, figures, and image descriptions are indexed locally.",
+        help="Text, tables, figures, and image descriptions stay local.",
         key="pdf_upload",
     )
 
     photo_file = st.file_uploader(
-        "Upload a technician photo",
+        "Technician photo",
         type=["png", "jpg", "jpeg", "webp"],
         max_upload_size=PHOTO_MAX_UPLOAD_BYTES // (1024 * 1024),
-        help="The photo is inspected for the current case and is not added to the PDF collections.",
+        help="Used for the current case, never added to the manual index.",
         key="photo_upload",
     )
-    camera_file = st.camera_input("Or take a technician photo", key="camera_photo")
+    camera_file = st.camera_input("Camera capture", key="camera_photo")
     selected_photo = camera_file or photo_file
     if selected_photo is not None:
         photo_bytes = selected_photo.getvalue()
@@ -201,28 +223,38 @@ with st.sidebar:
     active_photo = st.session_state["active_photo"]
     if active_photo:
         st.markdown(f"**Photo:** {active_photo['filename']}")
-        st.image(active_photo["bytes"], caption="Current technician photo", use_container_width=True)
+        st.image(active_photo["bytes"], caption="Current technician photo", width="stretch")
 
+    st.markdown("<div class='sidebar-section-label case-label'>Case details</div>", unsafe_allow_html=True)
     st.session_state["equipment_id"] = st.text_input(
-        "Equipment ID (optional)",
+        "Equipment ID",
         value=st.session_state.get("equipment_id", ""),
         help="Used to query intervention history and attach the ticket to equipment.",
         key="equipment_id_input",
     )
 
     if uploaded_file is None:
-        st.info("Upload a PDF, a technician photo, or both to start asking questions.")
+        st.markdown(
+            "<div class='sidebar-hint'><span class='hint-mark'></span>"
+            "Start with a manual or a technician photo</div>",
+            unsafe_allow_html=True,
+        )
 
     active_document = st.session_state["active_document"]
     if active_document:
-        st.markdown(f"**{active_document['filename']}**")
-        st.caption(f"{active_document['page_count']} pages · indexed and ready")
+        st.markdown(
+            f"<div class='active-document'>"
+            f"<div class='active-document-title'><span class='status-dot'></span>"
+            f"<strong>{escape_ui_text(active_document['filename'])}</strong></div>"
+            f"<div class='active-document-meta'>{active_document['page_count']} pages · indexed and ready</div>",
+            unsafe_allow_html=True,
+        )
         st.markdown(
             f"<div class='document-metrics'>"
-            f"<span>{active_document.get('searchable_passages', active_document['text_chunks'])} searchable passages</span>"
-            f"<span>{active_document['tables']} tables</span>"
-            f"<span>{active_document['images']} images described</span>"
-            f"</div>",
+            f"<span><b>{active_document.get('searchable_passages', active_document['text_chunks'])}</b> passages</span>"
+            f"<span><b>{active_document['tables']}</b> tables</span>"
+            f"<span><b>{active_document['images']}</b> figures</span>"
+            f"</div></div>",
             unsafe_allow_html=True,
         )
 
@@ -265,35 +297,37 @@ with st.sidebar:
 
         if st.session_state["last_upload_error"]:
             st.error(f"Could not index this PDF: {st.session_state['last_upload_error']}")
-            if st.button("Retry indexing", use_container_width=True):
+            if st.button("Retry indexing", width="stretch"):
                 st.session_state["last_upload_attempt"] = None
                 st.session_state["last_upload_error"] = None
                 st.rerun()
 
     st.divider()
-    st.markdown("### Local models")
-    st.caption(f"Agent: `{settings.agent_model}`")
-    st.caption(f"RAG baseline: `{settings.llm_model}`")
-    st.caption(f"Image descriptions: `{settings.vlm_model}`")
-    st.caption("Embeddings: `nomic-embed-text` · CLIP ONNX")
+    st.markdown("<div class='sidebar-section-label'>System</div>", unsafe_allow_html=True)
+    st.markdown(
+        f"<div class='model-list'>"
+        f"<div><span>Agent</span><code>{escape_ui_text(settings.agent_model)}</code></div>"
+        f"<div><span>RAG baseline</span><code>{escape_ui_text(settings.llm_model)}</code></div>"
+        f"<div><span>Vision</span><code>{escape_ui_text(settings.vlm_model)}</code></div>"
+        f"<div><span>Embeddings</span><code>nomic-embed-text · CLIP</code></div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
 
-brand_column, title_column, status_column = st.columns(
-    [0.65, 5.5, 1.8],
-    vertical_alignment="center",
-)
-with brand_column:
-    st.image(str(EMBLEM_PATH), width=48)
+title_column, status_column = st.columns([4.8, 1.6], vertical_alignment="center")
 with title_column:
     st.markdown(
-        "<div class='workbench-title'>"
-        "<h1>Ask about your document</h1>"
-        "<p>Answers cite the evidence that supports them.</p>"
+        "<div class='workbench-title'><div class='header-kicker'>"
+        "Maintenance workbench</div>"
+        "<h1>Find the answer in the evidence</h1>"
+        "<p>Manuals, photos, and intervention history stay visible as you work.</p>"
         "</div>",
         unsafe_allow_html=True,
     )
 with status_column:
     st.markdown(
-        "<div class='local-badge'><span></span> Local processing</div>",
+        "<div class='local-badge'><span></span><div><b>Local runtime</b>"
+        "<small>Sources stay on this machine</small></div></div>",
         unsafe_allow_html=True,
     )
 st.markdown("<div class='workbench-rule'></div>", unsafe_allow_html=True)
@@ -302,10 +336,14 @@ active_document = st.session_state["active_document"]
 if active_document is None:
     st.markdown(
         "<div class='empty-state'>"
-        "<div class='empty-rule'></div>"
-        "<h2>Find the detail your document contains.</h2>"
-        "<p>Upload a maintenance PDF, a technician photo, or both. MaintiDoc keeps "
-        "the evidence route visible before you ask a question.</p>"
+        "<div class='empty-state-rail'><span></span><span></span><span></span></div>"
+        "<div class='empty-state-copy'><div class='empty-kicker'>Evidence first</div>"
+        "<h2>Start with the manual or photo</h2>"
+        "<p>Bring the source into the workbench, then ask a focused question. "
+        "Every answer keeps its route and page reference in view.</p>"
+        "<div class='source-list'><div><b>Manuals</b><span>Text, tables, and figures</span></div>"
+        "<div><b>Photos</b><span>Visible facts and related figures</span></div>"
+        "<div><b>History</b><span>Equipment-specific interventions</span></div></div></div>"
         "</div>",
         unsafe_allow_html=True,
     )

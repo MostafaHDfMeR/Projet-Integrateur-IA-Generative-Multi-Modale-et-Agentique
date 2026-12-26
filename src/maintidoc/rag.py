@@ -92,6 +92,28 @@ _DEFINITION_NEGATION_PATTERN = re.compile(
     r"\b(?:stated|defined|specified|mentioned|provided)\b",
     re.IGNORECASE | re.DOTALL,
 )
+_VISUAL_REQUEST_PATTERN = re.compile(
+    r"\b(?:figure|figures|diagram|diagrams|image|images|photo|photos|"
+    r"picture|pictures|schematic|schematics|illustration|illustrations|"
+    r"visual|shown|depict|depicts|display|displays|montre|montrent|"
+    r"schéma|schémas|image|images)\b",
+    re.IGNORECASE,
+)
+
+
+def _clean_visible_model_text(value: Any) -> str:
+    """Never expose hidden/reasoning-only model output as a grounded answer."""
+    content = str(value or "").strip()
+    if not content:
+        return ""
+    lower_content = content.lower()
+    marker = lower_content.find("<think>")
+    if marker < 0:
+        return content
+    end = lower_content.find("</think>", marker + len("<think>"))
+    if end < 0:
+        return ""
+    return content[end + len("</think>") :].strip()
 
 
 def _definition_terms(question: str) -> list[str]:
@@ -134,6 +156,11 @@ def has_unsupported_definition_claim(
 
 def is_document_overview_request(question: str) -> bool:
     return any(pattern.search(question) for pattern in _OVERVIEW_REQUEST_PATTERNS)
+
+
+def is_visual_request(question: str) -> bool:
+    """Allow caption evidence only when the user asks about visual content."""
+    return bool(_VISUAL_REQUEST_PATTERN.search(question))
 
 
 def normalize_query(question: str) -> str:
@@ -199,6 +226,7 @@ class RAGPipeline:
         question: str,
         document_id: str | None = None,
         query_variants: Sequence[str] = (),
+        candidate_limit: int = TOP_K,
     ) -> list[dict[str, Any]]:
         """Return scoped candidates with raw similarity scores before gating.
 
@@ -209,6 +237,7 @@ class RAGPipeline:
         question = question.strip()
         if not question:
             raise ValueError("The question cannot be empty.")
+        candidate_limit = max(TOP_K, int(candidate_limit))
 
         filters = None
         if document_id is not None:
@@ -249,7 +278,7 @@ class RAGPipeline:
             result = self.vector_store.query(
                 VectorStoreQuery(
                     query_embedding=query_embedding,
-                    similarity_top_k=TOP_K,
+                    similarity_top_k=candidate_limit,
                     filters=filters,
                 )
             )
@@ -296,7 +325,7 @@ class RAGPipeline:
                 }
             )
 
-        return unique_evidence[:TOP_K]
+        return unique_evidence[:candidate_limit]
 
     def retrieve_evidence(
         self,
@@ -308,9 +337,15 @@ class RAGPipeline:
             question,
             document_id=document_id,
             query_variants=query_variants,
+            candidate_limit=(TOP_K if is_visual_request(question) else TOP_K * 3),
         )
         accepted = []
         for item in candidates:
+            if (
+                item.get("content_type") == "image_caption"
+                and not is_visual_request(question)
+            ):
+                continue
             lexical_overlap = _lexical_overlap(question, item["content"])
             if item["score"] >= MIN_SIMILARITY:
                 item["retrieval_match"] = "semantic"
@@ -537,12 +572,19 @@ class RAGPipeline:
             },
             think=False,
         )
-        answer = response.message.content.strip()
+        answer = _clean_visible_model_text(
+            getattr(response.message, "content", "")
+        )
         if not answer:
-            raise RuntimeError(
-                "Ollama returned an empty answer "
-                f"(done_reason={response.done_reason}, output_tokens={response.eval_count})."
-            )
+            return {
+                "answer": self._abstention_message(question),
+                "evidence": [],
+                "sources": [],
+                "abstained": True,
+                "warnings": [
+                    "The answer model returned no usable visible response; no answer was generated."
+                ],
+            }
 
         if has_unsupported_definition_claim(question, answer, evidence):
             return {

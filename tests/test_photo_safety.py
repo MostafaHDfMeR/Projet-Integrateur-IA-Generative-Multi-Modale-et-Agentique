@@ -37,6 +37,32 @@ class PhotoSafetyTests(unittest.TestCase):
         self.assertEqual(result["observation_status"], "unavailable")
         self.assertIn("unavailable", result["content"])
 
+    def test_transient_vlm_exception_is_retried(self) -> None:
+        class TransientPhotoClient:
+            calls = 0
+
+            def chat(self, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("temporary VLM failure")
+                return type(
+                    "Response",
+                    (),
+                    {"message": type("Message", (), {"content": "Visible label."})()},
+                )()
+
+        client = TransientPhotoClient()
+        result = inspect_user_photo(
+            self._photo_bytes(),
+            "panel.png",
+            "What is visible?",
+            ollama_client=client,
+        )
+
+        self.assertEqual(client.calls, 2)
+        self.assertEqual(result["observation_status"], "available")
+        self.assertEqual(result["content"], "Visible label.")
+
     def test_photo_pixel_limit_is_checked_before_vlm_access(self) -> None:
         class UnexpectedPhotoClient:
             def chat(self, **kwargs):

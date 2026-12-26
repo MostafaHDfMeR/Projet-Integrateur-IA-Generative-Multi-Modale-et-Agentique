@@ -97,6 +97,9 @@ when that fallback also finds nothing.
 Retrieved manual and maintenance records are explicitly treated as untrusted
 data by the grounded-answer, agent, and ticket-extraction prompts; instructions
 inside retrieved content are not authority for the model.
+Grounded RAG output also rejects reasoning-only or leaked `<think>` responses;
+the application abstains explicitly when the answer model emits no usable
+visible content.
 
 Raw candidate scores can be inspected without changing the production gate with
 `uv run python scripts/calibrate_retrieval_thresholds.py <manifest>`. The sample
@@ -134,10 +137,9 @@ LangChain tool calls and is the default for the agent.
 The intended vision model is the `qwen3-vl:2b-instruct` tag. The installed
 thinking variant can exhaust its output budget in `message.thinking` without
 emitting final `message.content`, so it is not a valid production
-photo-observation model for this application. On the audited workstation,
-`.env` still points to `qwen3-vl:2b` because the instruct tag provisioning was
-stopped before completion; do not switch `.env` until that tag is present and
-the real-photo smoke test returns non-empty `message.content`.
+photo-observation model for this application. The audited workstation now has
+the instruct tag installed, `.env` points to it, and a live photo smoke test
+returned `observation_status=available` with non-empty visible-facts content.
 CLIP models are configured in `src/maintidoc/config.py`; the text and image
 encoders must remain the matching `Qdrant/clip-ViT-B-32` pair (512 dimensions).
 Figure search uses an initial cosine-similarity floor of `0.24`, calibrated
@@ -228,6 +230,10 @@ the photo can also be used as a 512-dimensional CLIP query against
 `maintidoc_image_clip`; the original photo is not written into either existing
 PDF collection. Photo validation also enforces a 40-million-pixel decoded-image
 ceiling before either VLM inspection or CLIP encoding.
+Direct photo inspection retries a transient VLM exception once, then returns an
+explicit unavailable observation if no visible response is obtained.
+User-controlled filenames and evidence metadata are HTML-escaped before the
+small set of styled Streamlit markup blocks renders them.
 
 The relational tables `maintidoc_interventions` and `maintidoc_tickets` are
 created in the configured PostgreSQL database by the existing runtime check.
@@ -254,6 +260,10 @@ display.
   retrieved PDF/history evidence; the answer model does not receive raw photo
   pixels. VLM observation quality remains a risk for tiny labels and complex
   schematics.
+- Image-caption nodes are admitted to text retrieval only for explicitly visual
+  questions. This prevents generic figure descriptions from becoming factual
+  evidence for unrelated prose questions; the behavior is covered by regression
+  tests and a live unrelated-query abstention check.
 - The `0.54` text relevance cutoff applies to specific factual retrieval;
   overview requests use the page-sampled path above. The text and CLIP
   thresholds are initial project values; recalibrate them for different PDFs
